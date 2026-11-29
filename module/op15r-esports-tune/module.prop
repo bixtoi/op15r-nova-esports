@@ -1,0 +1,6 @@
+id=op15r_esports_tune
+name=OP15R Nova Esports Tune
+version=v1.0.0
+versionCode=100
+author=bixtoi
+description=Zero-mount runtime network & frame-pacing sysctl tuner for OnePlus 15R (BBR + fq_codel, UDP headroom, low-jitter TCP, reduced VM/schedstat wakeups). Tap Action to reapply & verify.

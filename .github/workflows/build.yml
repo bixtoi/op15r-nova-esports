@@ -246,9 +246,10 @@ jobs:
           NAME="OP15R-Nova-Esports-6.12.69-lto-${LTO}-$(date -u +%Y%m%d)"
           echo "ZIPNAME=$NAME" >> "$GITHUB_ENV"
           (cd "$WORK/AnyKernel3" && zip -r9q "$OUT/$NAME-AnyKernel3.zip" . -x '.git*')
+          (cd module/op15r-esports-tune && zip -r9q "$OUT/OP15R-Esports-Tune-Module.zip" .)
           cp "$KROOT/bazel-bin/common/kernel_aarch64/Image" "$OUT/Image"
           cp scripts/esports-tune.sh scripts/verify-device.sh "$OUT/"
-          (cd "$OUT" && sha256sum Image "$NAME-AnyKernel3.zip" "$(basename "$MANAGER_APK")" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd "$OUT" && sha256sum Image "$NAME-AnyKernel3.zip" OP15R-Esports-Tune-Module.zip "$(basename "$MANAGER_APK")" > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Upload kernel bundle
         if: inputs.stage != 'dry-run'
@@ -303,5 +304,5 @@ jobs:
           gh release create "$TAG" --target "${{ github.sha }}" --prerelease \
             --title "OP15R Nova Esports Kernel 6.12.69 ($TAG)" \
             --notes-file "$WORK/notes.md" \
-            "$OUT/$ZIPNAME-AnyKernel3.zip" "$OUT/Image" "$OUT/final.config" \
+            "$OUT/$ZIPNAME-AnyKernel3.zip" "$OUT/OP15R-Esports-Tune-Module.zip" "$OUT/Image" "$OUT/final.config" \
             "$OUT"/*.apk "$OUT/esports-tune.sh" "$OUT/verify-device.sh" "$OUT/SHA256SUMS.txt"
