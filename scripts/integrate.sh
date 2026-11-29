@@ -78,6 +78,22 @@ for h in 4359c171f325 56695cfa454a 484fcba6e6c4 b9ee6759de47; do
   ! grep -rq "$h" "$NOVA/kernel" || die "foreign manager signature $h still in Nova source"
 done
 
+# Fix upstream Nova bug on Linux 6.4+: struct selinux_state still exists in security.h
+# (so KSU_COMPAT_HAS_SELINUX_STATE is set), but avc_has_perm() dropped the state arg in 6.4.
+python3 - "$NOVA/kernel/include/util.h" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+old = "#if defined(KSU_COMPAT_HAS_SELINUX_STATE)\n#define ksu_avc_has_perm_compat(...) avc_has_perm(&selinux_state, __VA_ARGS__)\n"
+new = "#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)\n#define ksu_avc_has_perm_compat(...) avc_has_perm(&selinux_state, __VA_ARGS__)\n"
+if new in s:
+    print("util.h: ksu_avc_has_perm_compat already guarded for Linux >= 6.4")
+elif old in s:
+    open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+    print("util.h: fixed ksu_avc_has_perm_compat 5-arg guard for Linux >= 6.4")
+else:
+    sys.exit("util.h: ksu_avc_has_perm_compat anchor moved")
+PY
+
 [ -e drivers/kernelsu ] && die "drivers/kernelsu already exists"
 ln -s "$(realpath --relative-to=drivers "$NOVA/kernel")" drivers/kernelsu
 printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
