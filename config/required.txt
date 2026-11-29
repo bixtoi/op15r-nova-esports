@@ -1,0 +1,118 @@
+# One line per kernel option: KEY=y | KEY=n | KEY=<value>.
+# scripts/configure.sh writes these into gki_defconfig; scripts/verify.sh asserts every single line against
+# the FINAL resolved .config (so Kconfig cannot silently drop any option due to unmet dependencies).
+
+# ---- SukiSU Nova (in-tree builtin-new, Nova manager signing key only) ----------------------------------
+CONFIG_KSU=y
+CONFIG_KPM=y
+CONFIG_KSU_LSM_SECURITY_HOOKS=y
+CONFIG_KSU_FEATURE_ADBROOT=y
+CONFIG_KSU_DEBUG=n
+
+# ---- SUSFS v2.4.0 (stealth mode: logging OFF to avoid dmesg overhead/leaks) ----------------------------
+CONFIG_KSU_SUSFS=y
+CONFIG_KSU_SUSFS_INLINE_HOOK=y
+CONFIG_KSU_SUSFS_SUS_PATH=y
+CONFIG_KSU_SUSFS_SUS_MOUNT=y
+CONFIG_KSU_SUSFS_SUS_KSTAT=y
+CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=n
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+CONFIG_KSU_SUSFS_SUS_MAP=y
+CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+
+# ---- Systemless mount, partition protection, Wine/Proton sync ------------------------------------------
+CONFIG_NOMOUNT=y
+CONFIG_BBG=y
+CONFIG_BPF_LSM=y
+CONFIG_NTSYNC=y
+
+# ---- OverlayFS, TMPFS xattr / POSIX ACL (meta-modules, Mountify), Kallsyms -----------------------------
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+
+# ---- Competitive Esports Networking: BBR + fq_codel default qdisc (low UDP/TCP jitter, zero bufferbloat)
+CONFIG_TCP_CONG_ADVANCED=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_DEFAULT_BBR=y
+CONFIG_DEFAULT_TCP_CONG="bbr"
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_SCH_FQ_CODEL=y
+CONFIG_NET_SCH_CAKE=y
+CONFIG_NET_SCH_PIE=y
+CONFIG_NET_SCH_FQ_PIE=y
+CONFIG_NET_SCH_DEFAULT=y
+CONFIG_DEFAULT_FQ_CODEL=y
+CONFIG_DEFAULT_NET_SCH="fq_codel"
+
+# ---- Full netfilter / ip_set / IPv6 NAT / TTL-HL / WireGuard / CIFS ------------------------------------
+CONFIG_IP_SET=y
+CONFIG_IP_SET_MAX=65534
+CONFIG_IP_SET_BITMAP_IP=y
+CONFIG_IP_SET_BITMAP_IPMAC=y
+CONFIG_IP_SET_BITMAP_PORT=y
+CONFIG_IP_SET_HASH_IP=y
+CONFIG_IP_SET_HASH_IPMARK=y
+CONFIG_IP_SET_HASH_IPPORT=y
+CONFIG_IP_SET_HASH_IPPORTIP=y
+CONFIG_IP_SET_HASH_IPPORTNET=y
+CONFIG_IP_SET_HASH_IPMAC=y
+CONFIG_IP_SET_HASH_MAC=y
+CONFIG_IP_SET_HASH_NETPORTNET=y
+CONFIG_IP_SET_HASH_NET=y
+CONFIG_IP_SET_HASH_NETNET=y
+CONFIG_IP_SET_HASH_NETPORT=y
+CONFIG_IP_SET_HASH_NETIFACE=y
+CONFIG_IP_SET_LIST_SET=y
+CONFIG_NETFILTER_XT_SET=y
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_NETFILTER_XT_MATCH_RECENT=y
+CONFIG_IP6_NF_NAT=y
+CONFIG_IP6_NF_TARGET_MASQUERADE=y
+CONFIG_IP_NF_TARGET_TTL=y
+CONFIG_IP6_NF_TARGET_HL=y
+CONFIG_IP6_NF_MATCH_HL=y
+CONFIG_WIREGUARD=y
+CONFIG_NET_ACT_CONNMARK=y
+CONFIG_TCP_CONG_CUBIC=y
+CONFIG_TCP_CONG_BIC=y
+CONFIG_TCP_CONG_WESTWOOD=y
+CONFIG_TCP_CONG_HTCP=y
+CONFIG_IP_NF_TARGET_REJECT=y
+CONFIG_IP6_NF_TARGET_REJECT=y
+CONFIG_NETWORK_FILESYSTEMS=y
+CONFIG_NETFS_SUPPORT=y
+CONFIG_KEYS=y
+CONFIG_CIFS=y
+CONFIG_CIFS_XATTR=y
+CONFIG_CIFS_POSIX=y
+
+# ---- Esports & GKI Runtime Baseline (asserted so no patch silently degrades them) ----------------------
+CONFIG_PREEMPT=y
+CONFIG_HZ=250
+CONFIG_SCHED_HRTICK=y
+CONFIG_UCLAMP_TASK=y
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_BPF_SYSCALL=y
+CONFIG_BPF_JIT=y
+CONFIG_BPF_JIT_ALWAYS_ON=y
+CONFIG_FUSE_BPF=y
+
+# ---- OnePlus 15R GKI Module & Full-LTO Boot Requirements -----------------------------------------------
+# Must be OFF so Google-signed system_dlkm modules (rfkill -> cfg80211 -> Wi-Fi/Bluetooth) load cleanly
+CONFIG_MODULE_SIG_PROTECT=n
+# Built-in C binder stays active when LTO disables Rust (rust_binder.ko)
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+# Real /dev/ashmem (C driver swapped in on LTO builds; OnePlus/Android keeps sys.use_memfd=false)
+CONFIG_ASHMEM=y
+
+# LTO mode is selected by Bazel --lto=<mode> and checked separately by scripts/verify.sh.

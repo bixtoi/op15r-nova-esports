@@ -1,0 +1,307 @@
+name: Build OP15R Nova Esports Kernel (OnePlus 15R)
+
+# stage = dry-run : sync source, apply patches, verify final .config (no compile, ~10 min)
+# stage = build   : full compile + verify.sh + AnyKernel3 zip artifact
+# stage = release : build + publish GitHub Release tagged to this exact commit SHA (only if all checks pass)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Build stage"
+        type: choice
+        options: [dry-run, build, release]
+        default: release
+      lto:
+        description: "Link-time optimisation"
+        type: choice
+        options: [full, thin, none]
+        default: full
+      full_lto_inline:
+        description: "Full-LTO link-time inline threshold (5 = Kleaf-style tiny hot helpers; 0 = strictest size)"
+        type: string
+        default: "5"
+      full_lto_inline_hint:
+        description: "Full-LTO inlinehint & hot-callsite threshold"
+        type: string
+        default: "15"
+      max_image_mib:
+        description: "Hard Image image_size ceiling in MiB (OnePlus 15R bootloader safety gate)"
+        type: string
+        default: "47.0"
+      tuning:
+        description: "Apply audited esports scheduler/I/O/network patches"
+        type: boolean
+        default: true
+      unicode:
+        description: "Apply WildKernels Unicode bypass fix"
+        type: boolean
+        default: true
+      hide_adb:
+        description: "Hide /dev/socket/adbd and @jdwp-control from user apps via SUSFS"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: build-${{ github.ref }}-${{ inputs.stage }}-${{ inputs.lto }}
+  cancel-in-progress: false
+
+env:
+  KROOT: ${{ github.workspace }}/kernel
+  WORK: ${{ github.workspace }}/work
+  OUT: ${{ github.workspace }}/out
+  LTO: ${{ inputs.lto }}
+  FULL_LTO_INLINE: ${{ inputs.full_lto_inline }}
+  FULL_LTO_INLINE_HINT: ${{ inputs.full_lto_inline_hint }}
+  WITH_TUNING: ${{ inputs.tuning }}
+  WITH_UNICODE: ${{ inputs.unicode }}
+  WITH_HIDE_ADB: ${{ inputs.hide_adb }}
+
+jobs:
+  kernel:
+    name: OP15R Esports (6.12.69, ${{ inputs.stage }}, lto=${{ inputs.lto }}, inline=${{ inputs.full_lto_inline }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space and add swap
+        run: |
+          set -x
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
+          sudo docker image prune -af || true
+          df -h /
+          # Full LTO linking peaks above 16 GB RAM on GitHub runners
+          sudo swapoff -a || true
+          sudo fallocate -l 24G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          free -h
+
+      - name: Install host tools
+        run: |
+          for i in 1 2 3 4; do
+            sudo apt-get update -qq && sudo apt-get install -y -qq \
+              git-core gnupg flex bison build-essential zip curl \
+              libc6-dev libncurses-dev libssl-dev libelf-dev dwarves rsync \
+              python3 perl dos2unix apksigner aapt && break
+            sleep 15
+          done
+          mkdir -p "$HOME/bin"
+          curl -fsSL --retry 5 https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          git config --global user.name ci && git config --global user.email ci@localhost
+          git config --global --add safe.directory '*'
+
+      - name: Sync Google kernel source (pinned to OnePlus 15R commit 242e1a07f878)
+        run: bash scripts/sync-source.sh
+
+      - name: Fetch pinned official SukiSU Nova arm64 manager APK (CNB Release)
+        run: |
+          set -euo pipefail
+          source pins.env
+          source scripts/lib.sh
+          mkdir -p "$WORK/manager" "$OUT"
+          clone_at "$NOVA_MANAGER_REPO" "$WORK/cnb-release" "$NOVA_MANAGER_PIN"
+          APK=$(ls "$WORK/cnb-release"/apks/SukiSU_Nova_*-arm64-v8a-release.apk 2>/dev/null | head -1)
+          [ -f "$APK" ] || APK=$(ls "$WORK/cnb-release"/apks/SukiSU_Nova_*-release.apk 2>/dev/null | head -1)
+          [ -f "$APK" ] || { echo "::error::failed to locate arm64 SukiSU Nova manager APK in $NOVA_MANAGER_REPO"; exit 1; }
+          cp "$APK" "$WORK/manager/"
+          APK="$WORK/manager/$(basename "$APK")"
+          BADGING=$(aapt dump badging "$APK" | head -1)
+          MCODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          MNAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          [ -n "$MCODE" ] && [ -n "$MNAME" ] || { echo "::error::failed to parse versionCode/versionName from $APK"; exit 1; }
+          echo "manager APK  : $(basename "$APK")"
+          echo "versionCode  : $MCODE"
+          echo "versionName  : $MNAME"
+          echo "MANAGER_APK=$APK" >> "$GITHUB_ENV"
+          echo "MANAGER_VERSION_CODE=$MCODE" >> "$GITHUB_ENV"
+          echo "MANAGER_VERSION_NAME=$MNAME" >> "$GITHUB_ENV"
+
+      - name: Integrate SukiSU Nova, SUSFS, ADB/JDWP hide, NoMount, BBG, NTSync, C ashmem, esports patches
+        run: bash scripts/integrate.sh
+
+      - name: Verify SukiSU Nova manager APK certificate and versionCode match kernel
+        run: |
+          set -euo pipefail
+          CERT=$(apksigner verify --print-certs "$MANAGER_APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          WANT=$(sed -n 's/^KSU_EXPECTED_HASH[[:space:]]*:=[[:space:]]*//p' "$KROOT/KernelSU/kernel/kbuild-config/manager.mk")
+          KVER=$(sed -n 's/^KSU_VERSION[[:space:]]*:=[[:space:]]*//p' "$KROOT/KernelSU/kernel/kbuild-config/version.mk")
+          echo "manager      : $(basename "$MANAGER_APK")"
+          echo "apk cert     : $CERT"
+          echo "kernel cert  : $WANT"
+          echo "apk verCode  : $MANAGER_VERSION_CODE"
+          echo "kernel ver   : $KVER"
+          [ -n "$CERT" ] && [ "$CERT" = "$WANT" ] || { echo "::error::manager APK certificate does not match kernel"; exit 1; }
+          [ -n "$KVER" ] && [ "$MANAGER_VERSION_CODE" = "$KVER" ] || { echo "::error::manager versionCode != kernel KSU_VERSION"; exit 1; }
+          cp "$MANAGER_APK" "$OUT/"
+
+      - name: Configure (defconfig, vendor module compatibility, release string)
+        run: bash scripts/configure.sh
+
+      - name: Upload integration diff (for review)
+        if: always()
+        run: |
+          mkdir -p "$OUT"
+          git -C "$KROOT/common" diff --stat HEAD~1 HEAD > "$OUT/changed-files.txt" 2>/dev/null || true
+          find "$KROOT/common" \( -name '*.rej' -o -name '*.orig' \) -not -path '*/.git/*' > "$OUT/rejects.txt" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-report
+          path: out/
+          if-no-files-found: ignore
+
+      - name: Config-only verification (assert every option in config/required.txt)
+        working-directory: ${{ env.KROOT }}
+        run: |
+          set -o pipefail
+          tools/bazel query '//common:all' 2>/dev/null | grep -E ':kernel_aarch64_config$' || { echo "::error::no kernel_aarch64_config target"; exit 1; }
+          tools/bazel build --config=fast --lto="$LTO" --disk_cache="$HOME/.cache/bazel" //common:kernel_aarch64_config 2>&1 | tail -30
+          CONFIG_ONLY=1 bash "$GITHUB_WORKSPACE/scripts/verify.sh" 2>&1 | tee "$OUT/config-check.log"
+
+      - name: LTO diagnostics (read-only)
+        if: always() && inputs.lto != 'none'
+        run: bash scripts/diag-lto.sh 2>&1 | tee "$OUT/lto-diag.log"
+
+      - name: Build kernel (Kleaf / Bazel)
+        if: inputs.stage != 'dry-run'
+        working-directory: ${{ env.KROOT }}
+        run: |
+          set -o pipefail
+          tools/bazel build --config=fast --lto="$LTO" --disk_cache="$HOME/.cache/bazel" //common:kernel_aarch64/Image 2>&1 | tee "$WORK/bazel.log"
+          mkdir -p "$WORK/raw"
+          cp bazel-bin/common/kernel_aarch64/Image "$WORK/raw/Image"
+          cp "$(find bazel-bin/common -name .config -path '*kernel_aarch64*' | head -1)" "$WORK/raw/final.config" || true
+          cp "$(find bazel-bin/common -name Module.symvers | head -1)" "$WORK/raw/Module.symvers" || true
+
+      - name: vmlinux size & section report
+        if: inputs.stage != 'dry-run'
+        working-directory: ${{ env.KROOT }}
+        run: |
+          BIN=$(dirname "$(ls -d prebuilts/clang/host/linux-x86/clang-*/bin/llvm-nm | sort | tail -1)")
+          V=$(find bazel-bin/common/kernel_aarch64 -maxdepth 1 -name vmlinux | head -1)
+          [ -n "$V" ] || V=$(find -L bazel-out -path '*kernel_aarch64*' -name vmlinux -size +10M 2>/dev/null | head -1)
+          echo "vmlinux: $V"
+          "$BIN/llvm-readelf" -S -W "$V" > "$WORK/raw/sections.txt"
+          "$BIN/llvm-nm" -S --size-sort -t d "$V" > "$WORK/raw/symbols.txt"
+          awk '{print $2}' "$WORK/raw/symbols.txt" | awk '{s+=$1} END{print "symbol bytes:",s}'
+          grep -E ' \.(text|rodata|data|bss) ' "$WORK/raw/sections.txt"
+
+      - name: Upload raw Image
+        if: always() && inputs.stage != 'dry-run'
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-image-lto-${{ inputs.lto }}-inline-${{ inputs.full_lto_inline }}
+          path: work/raw/
+          if-no-files-found: ignore
+
+      - name: Image size safety gate (OnePlus 15R bootloader limit)
+        if: inputs.stage != 'dry-run'
+        env:
+          MAX_IMAGE_MIB: ${{ inputs.max_image_mib }}
+        run: |
+          python3 - "$WORK/raw/Image" <<'PY'
+          import os, struct, sys
+          d = open(sys.argv[1], 'rb').read(64)
+          assert d[56:60] == b'ARM\x64', 'not an arm64 Image'
+          size = struct.unpack('<Q', d[16:24])[0] / 2**20
+          lim = float(os.environ['MAX_IMAGE_MIB'])
+          print(f"Image: file {os.path.getsize(sys.argv[1])/2**20:.2f} MiB, image_size {size:.2f} MiB, limit {lim} MiB")
+          if size > lim:
+              print(f"::error::Image image_size {size:.2f} MiB > {lim} MiB (bootloader safety gate failed)")
+              sys.exit(1)
+          PY
+
+      - name: Verify built kernel against config/required.txt & ABI baseline
+        if: inputs.stage != 'dry-run'
+        run: bash scripts/verify.sh 2>&1 | tee "$OUT/verify.log"
+
+      - name: Package AnyKernel3 (strictly aarch64 tools)
+        if: inputs.stage != 'dry-run'
+        run: |
+          set -euo pipefail
+          source pins.env
+          source scripts/lib.sh
+          clone_at "$ANYKERNEL_REPO" "$WORK/AnyKernel3" "$ANYKERNEL_PIN"
+          rm -rf "$WORK/AnyKernel3/.git" "$WORK/AnyKernel3/.github" "$WORK/AnyKernel3/README.md" \
+                 "$WORK/AnyKernel3/ramdisk" "$WORK/AnyKernel3/patch" "$WORK/AnyKernel3/modules"
+          cp anykernel/anykernel.sh "$WORK/AnyKernel3/anykernel.sh"
+          cp "$KROOT/bazel-bin/common/kernel_aarch64/Image" "$WORK/AnyKernel3/Image"
+          mkdir -p "$WORK/AnyKernel3/ramdisk" "$WORK/AnyKernel3/patch"
+          # OnePlus 15R is pure 64-bit: verify every ELF tool inside AnyKernel3 is aarch64
+          for f in "$WORK/AnyKernel3"/tools/*; do
+            [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' ')" = 7f454c46 ] || continue
+            [ "$(od -An -j4 -N1 -tu1 "$f" | tr -d ' ')" = 2 ] && [ "$(od -An -j18 -N2 -tu2 "$f" | tr -d ' ')" = 183 ] \
+              || { echo "::error::$(basename "$f") in AnyKernel3 is not aarch64"; exit 1; }
+          done
+          NAME="OP15R-Nova-Esports-6.12.69-lto-${LTO}-$(date -u +%Y%m%d)"
+          echo "ZIPNAME=$NAME" >> "$GITHUB_ENV"
+          (cd "$WORK/AnyKernel3" && zip -r9q "$OUT/$NAME-AnyKernel3.zip" . -x '.git*')
+          cp "$KROOT/bazel-bin/common/kernel_aarch64/Image" "$OUT/Image"
+          cp scripts/esports-tune.sh scripts/verify-device.sh "$OUT/"
+          (cd "$OUT" && sha256sum Image "$NAME-AnyKernel3.zip" "$(basename "$MANAGER_APK")" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload kernel bundle
+        if: inputs.stage != 'dry-run'
+        uses: actions/upload-artifact@v4
+        with:
+          name: op15r-esports-6.12.69-lto-${{ inputs.lto }}
+          path: out/
+          retention-days: 30
+
+      - name: Upload bazel log
+        if: always() && inputs.stage != 'dry-run'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bazel-log
+          path: work/bazel.log
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release
+        if: inputs.stage == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source pins.env
+          (cd "$OUT" && sha256sum * > SHA256SUMS.txt)
+          TAG="esports-6.12.69-lto-${LTO}-$(date -u +%Y%m%d-%H%M)"
+          {
+            echo "## OP15R Nova Esports Kernel — OnePlus 15R (CPH2767)"
+            echo
+            echo "**Back up your stock \`boot\` image before flashing.** Built and verified in CI against the OnePlus 15R (\`CPH2767_17.0.0.106\`) Full-LTO ABI baseline."
+            echo
+            echo "- **Kernel Base:** Google GKI \`$COMMON_TAG\` (\`${COMMON_COMMIT_PREFIX}\`, Linux 6.12.69)"
+            echo "- **LTO:** \`$LTO\` (Full-LTO cross-TU inline threshold: \`${FULL_LTO_INLINE}\`, hint: \`${FULL_LTO_INLINE_HINT}\`)"
+            echo "- **Networking:** BBR congestion control + \`fq_codel\` default qdisc (with \`fq\`, \`cake\`, \`pie\`, \`fq_pie\`, WireGuard, full \`ip_set\`, IPv6 NAT, CIFS)"
+            echo "- **Root:** SukiSU Nova Forgejo \`builtin\` @ \`${NOVA_PIN:0:8}\` (KPM enabled, Nova-only signing key, matched 1:1 to \`$(basename "$MANAGER_APK")\` / \`${MANAGER_VERSION_NAME} ${MANAGER_VERSION_CODE}-6\`)"
+            echo
+            echo "| Component | Pinned Commit |"
+            echo "|---|---|"
+            echo "| SukiSU Nova Forgejo (\`builtin\`) | \`${NOVA_PIN:0:8}\` |"
+            echo "| SukiSU Nova Manager CNB (\`manager-ci\`) | \`${NOVA_MANAGER_PIN:0:8}\` |"
+            echo "| SUSFS v2.4.0 (\`gki-android16-6.12\`, isolated-process fix) | \`${SUSFS_PIN:0:8}\` |"
+            echo "| NoMount (\`dev\`, post-v2.3.1 fixes) | \`${NOMOUNT_PIN:0:8}\` |"
+            echo "| Baseband Guard | \`${BBG_PIN:0:8}\` |"
+            echo "| WildKernels patches | \`${WILD_PATCHES_PIN:0:8}\` |"
+            echo "| WildKernels GKI scripts | \`${WILD_GKI_PIN:0:8}\` |"
+            echo
+            echo "### Verification Summary"
+            echo '```'
+            tail -60 "$OUT/verify.log"
+            echo '```'
+          } > "$WORK/notes.md"
+          gh release create "$TAG" --target "${{ github.sha }}" --prerelease \
+            --title "OP15R Nova Esports Kernel 6.12.69 ($TAG)" \
+            --notes-file "$WORK/notes.md" \
+            "$OUT/$ZIPNAME-AnyKernel3.zip" "$OUT/Image" "$OUT/final.config" \
+            "$OUT"/*.apk "$OUT/esports-tune.sh" "$OUT/verify-device.sh" "$OUT/SHA256SUMS.txt"
